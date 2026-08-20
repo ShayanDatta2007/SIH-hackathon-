@@ -1,0 +1,319 @@
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+from typing import Dict, List, Optional
+from enum import Enum
+
+app = FastAPI(
+    title="Biomarker Contextual Assessment & Relationship Engine",
+    description="Educational backend for contextual biomarker interpretation without risk scoring or diagnosis.",
+    version="1.0.0"
+)
+
+
+# 1. REFERENCE RANGES (Standard Adult Physiological Context)
+
+REFERENCE_RANGES = {
+    "vitamin_d": {"min": 30.0, "max": 100.0, "unit": "ng/mL", "display_name": "Vitamin D"},
+    "pth":       {"min": 15.0, "max": 65.0,  "unit": "pg/mL", "display_name": "PTH"},
+    "calcium":   {"min": 8.5,  "max": 10.5,  "unit": "mg/dL", "display_name": "Calcium"},
+    "phosphate": {"min": 2.5,  "max": 4.5,   "unit": "mg/dL", "display_name": "Phosphate"},
+    "alp":       {"min": 44.0, "max": 147.0, "unit": "U/L",   "display_name": "ALP"}
+}
+
+
+# 2. ENUMS & SCHEMAS
+
+class BiomarkerStatus(str, Enum):
+    BELOW = "below_reference_context"
+    WITHIN = "within_reference_context"
+    ABOVE = "above_reference_context"
+    UNKNOWN = "not_provided"
+
+# Input Schema
+class BiomarkerInput(BaseModel):
+    vitamin_d: Optional[float] = Field(None, description="25-Hydroxy Vitamin D in ng/mL", example=18.0)
+    pth: Optional[float] = Field(None, description="Parathyroid Hormone in pg/mL", example=78.0)
+    calcium: Optional[float] = Field(None, description="Total Serum Calcium in mg/dL", example=8.8)
+    phosphate: Optional[float] = Field(None, description="Serum Phosphate in mg/dL", example=3.2)
+    alp: Optional[float] = Field(None, description="Alkaline Phosphatase in U/L", example=110.0)
+
+# Output Schemas
+class Model4Observation(BaseModel):
+    biomarker: str
+    status: BiomarkerStatus
+    observation: str
+
+class Model5Relationship(BaseModel):
+    rule_id: str
+    name: str
+    involved_biomarkers: List[str]
+    relationship_observation: str
+
+class ContributingFactor(BaseModel):
+    factor: str
+    explanation: str
+
+class ComprehensiveAssessmentResponse(BaseModel):
+    individual_assessments: List[Model4Observation]
+    detected_relationships: List[Model5Relationship]
+    explainability: List[ContributingFactor]
+    disclaimer: str
+
+
+# 3. MODEL 4: CONTEXTUAL ASSESSMENT ENGINE (Individual Biomarkers)
+
+def assess_individual_biomarkers(data: BiomarkerInput) -> List[Model4Observation]:
+    """
+    Evaluates individual biomarker values strictly against the reference context.
+    No risk scores or diagnostic claims are made.
+    """
+    results: List[Model4Observation] = []
+    input_dict = data.model_dump()
+
+    for key, ref in REFERENCE_RANGES.items():
+        val = input_dict.get(key)
+        name = ref["display_name"]
+        
+        if val is None:
+            continue
+
+        if val < ref["min"]:
+            status = BiomarkerStatus.BELOW
+            obs = f"{name} ({val} {ref['unit']}) is below the selected reference context ({ref['min']} - {ref['max']} {ref['unit']})."
+        elif val > ref["max"]:
+            status = BiomarkerStatus.ABOVE
+            obs = f"{name} ({val} {ref['unit']}) is above the selected reference context ({ref['min']} - {ref['max']} {ref['unit']})."
+        else:
+            status = BiomarkerStatus.WITHIN
+            obs = f"{name} ({val} {ref['unit']}) is within the selected reference context."
+
+        results.append(Model4Observation(
+            biomarker=name,
+            status=status,
+            observation=obs
+        ))
+
+    return results
+
+
+# 4. MODEL 5: BIOMARKER RELATIONSHIP ENGINE (Multi-Biomarker Rules)
+
+def evaluate_relationships(statuses: Dict[str, BiomarkerStatus]) -> List[Model5Relationship]:
+    """
+    Evaluates combinations of statuses against 10 documented physiological interaction rules.
+    """
+    relationships: List[Model5Relationship] = []
+
+    vit_d = statuses.get("vitamin_d")
+    pth = statuses.get("pth")
+    ca = statuses.get("calcium")
+    phos = statuses.get("phosphate")
+    alp = statuses.get("alp")
+
+    # Rule 1: Vitamin D ↓ + PTH ↑
+    if vit_d == BiomarkerStatus.BELOW and pth == BiomarkerStatus.ABOVE:
+        relationships.append(Model5Relationship(
+            rule_id="R1_VITD_PTH_COMPENSATORY",
+            name="Vitamin D & PTH Inverse Dynamic",
+            involved_biomarkers=["Vitamin D", "PTH"],
+            relationship_observation="Low vitamin D accompanied by elevated PTH may reflect a compensatory parathyroid response to maintain circulating mineral balance."
+        ))
+
+    # Rule 2: Vitamin D ↓ + Calcium ↓
+    if vit_d == BiomarkerStatus.BELOW and ca == BiomarkerStatus.BELOW:
+        relationships.append(Model5Relationship(
+            rule_id="R2_VITD_CALCIUM_ABSORPTION",
+            name="Vitamin D & Calcium Absorption Axis",
+            involved_biomarkers=["Vitamin D", "Calcium"],
+            relationship_observation="Concurrent low vitamin D and low calcium are commonly associated with reduced intestinal calcium absorption efficiency."
+        ))
+
+    # Rule 3: Calcium ↓ + PTH ↑
+    if ca == BiomarkerStatus.BELOW and pth == BiomarkerStatus.ABOVE:
+        relationships.append(Model5Relationship(
+            rule_id="R3_CALCIUM_PTH_FEEDBACK",
+            name="Classic Calcium-PTH Feedback Loop",
+            involved_biomarkers=["Calcium", "PTH"],
+            relationship_observation="Low serum calcium concurrent with elevated PTH demonstrates standard feedback stimulation of parathyroid secretion."
+        ))
+
+    # Rule 4: Calcium ↑ + PTH ↓
+    if ca == BiomarkerStatus.ABOVE and pth == BiomarkerStatus.BELOW:
+        relationships.append(Model5Relationship(
+            rule_id="R4_CALCIUM_PTH_SUPPRESSION",
+            name="PTH Suppression by Elevated Calcium",
+            involved_biomarkers=["Calcium", "PTH"],
+            relationship_observation="Elevated calcium concurrent with low PTH indicates physiological suppression of parathyroid hormone secretion."
+        ))
+
+    # Rule 5: Calcium ↑ + PTH ↑ (or high-normal)
+    if ca == BiomarkerStatus.ABOVE and (pth == BiomarkerStatus.ABOVE or pth == BiomarkerStatus.WITHIN):
+        relationships.append(Model5Relationship(
+            rule_id="R5_AUTONOMOUS_PTH_PATTERN",
+            name="Incongruent Calcium and PTH Activity",
+            involved_biomarkers=["Calcium", "PTH"],
+            relationship_observation="Elevated calcium with an unsuppressed PTH level suggests an altered feedback sensitivity between calcium and parathyroid output."
+        ))
+
+    # Rule 6: Vitamin D ↓ + Phosphate ↓
+    if vit_d == BiomarkerStatus.BELOW and phos == BiomarkerStatus.BELOW:
+        relationships.append(Model5Relationship(
+            rule_id="R6_VITD_PHOS_ABSORPTION",
+            name="Vitamin D & Phosphate Absorption",
+            involved_biomarkers=["Vitamin D", "Phosphate"],
+            relationship_observation="Simultaneous low vitamin D and phosphate may indicate altered gastrointestinal mineral uptake or concurrent renal wasting."
+        ))
+
+    # Rule 7: ALP ↑ + PTH ↑
+    if alp == BiomarkerStatus.ABOVE and pth == BiomarkerStatus.ABOVE:
+        relationships.append(Model5Relationship(
+            rule_id="R7_ALP_PTH_TURNOVER",
+            name="Elevated Bone Remodeling Activity",
+            involved_biomarkers=["ALP", "PTH"],
+            relationship_observation="Co-elevation of ALP and PTH points toward accelerated bone turnover and osteoblastic remodeling activity."
+        ))
+
+    # Rule 8: Calcium ↓ + PTH ↓
+    if ca == BiomarkerStatus.BELOW and pth == BiomarkerStatus.BELOW:
+        relationships.append(Model5Relationship(
+            rule_id="R8_HYPOPARATHYROID_PATTERN",
+            name="Blunted Parathyroid Response",
+            involved_biomarkers=["Calcium", "PTH"],
+            relationship_observation="Low calcium occurring alongside low PTH indicates an absent or blunted parathyroid compensatory response."
+        ))
+
+    # Rule 9: Phosphate ↑ + PTH ↑
+    if phos == BiomarkerStatus.ABOVE and pth == BiomarkerStatus.ABOVE:
+        relationships.append(Model5Relationship(
+            rule_id="R9_PHOS_PTH_INTERACTION",
+            name="Phosphate-PTH Mineral Dynamic",
+            involved_biomarkers=["Phosphate", "PTH"],
+            relationship_observation="Elevated phosphate alongside high PTH is often observed in contexts of altered renal mineral handling or secondary mineral regulation."
+        ))
+
+    # Rule 10: ALP ↑ + Normal Vit D + Normal Calcium
+    if alp == BiomarkerStatus.ABOVE and vit_d == BiomarkerStatus.WITHIN and ca == BiomarkerStatus.WITHIN:
+        relationships.append(Model5Relationship(
+            rule_id="R10_ISOLATED_ALP",
+            name="Isolated Alkaline Phosphatase Elevation",
+            involved_biomarkers=["ALP", "Vitamin D", "Calcium"],
+            relationship_observation="Elevated ALP with stable calcium and vitamin D suggests context-specific enzyme activity (such as isolated bone turnover or hepatobiliary factors)."
+        ))
+
+    return relationships
+
+
+# 5. MODEL 6: EXPLAINABILITY / CONTRIBUTING FACTORS ENGINE
+
+def generate_explainability(
+    assessments: List[Model4Observation], 
+    relationships: List[Model5Relationship]
+) -> List[ContributingFactor]:
+    """
+    Transforms raw assessment and rule triggers into human-readable, educational explanations.
+    """
+    factors: List[ContributingFactor] = []
+
+    # Map knowledge-base explanations for individual factors
+    factor_explanations = {
+        ("Vitamin D", BiomarkerStatus.BELOW): (
+            "Suboptimal Vitamin D",
+            "Vitamin D is below the selected reference context. It plays a central role in intestinal calcium and phosphate absorption and bone matrix mineralization."
+        ),
+        ("Vitamin D", BiomarkerStatus.ABOVE): (
+            "Elevated Vitamin D",
+            "Vitamin D exceeds the upper reference context. Sustained high levels increase intestinal calcium absorption and can alter renal excretion."
+        ),
+        ("PTH", BiomarkerStatus.ABOVE): (
+            "Elevated PTH",
+            "PTH is above the reference context. It serves as the primary endocrine regulator defending against hypocalcemia by mobilizing calcium from bone and kidneys."
+        ),
+        ("PTH", BiomarkerStatus.BELOW): (
+            "Suppressed PTH",
+            "PTH is below the reference context, indicating reduced parathyroid gland output, commonly in response to high circulating calcium."
+        ),
+        ("Calcium", BiomarkerStatus.BELOW): (
+            "Low Serum Calcium",
+            "Calcium is below the reference range. Calcium is essential for neuromuscular transmission, vascular contraction, and skeletal structural integrity."
+        ),
+        ("Calcium", BiomarkerStatus.ABOVE): (
+            "Elevated Serum Calcium",
+            "Calcium is above the reference context and directly signals the calcium-sensing receptors on parathyroid cells to modulate hormone release."
+        ),
+        ("Phosphate", BiomarkerStatus.BELOW): (
+            "Low Serum Phosphate",
+            "Phosphate is below the reference context. Phosphate works closely with calcium in bone hydroxyapatite formation and cellular energy transfer."
+        ),
+        ("Phosphate", BiomarkerStatus.ABOVE): (
+            "Elevated Serum Phosphate",
+            "Phosphate is above the reference context, which can bind ionized calcium and stimulate parathyroid hormone release."
+        ),
+        ("ALP", BiomarkerStatus.ABOVE): (
+            "Elevated Alkaline Phosphatase",
+            "ALP is above the reference context. It is an enzyme linked to osteoblast activity during bone matrix deposition as well as hepatobiliary function."
+        )
+    }
+
+    # Add contributing factors for individual out-of-range biomarkers
+    for item in assessments:
+        key = (item.biomarker, item.status)
+        if key in factor_explanations:
+            title, desc = factor_explanations[key]
+            factors.append(ContributingFactor(factor=title, explanation=desc))
+
+    # Add syntheses from multi-biomarker relationships
+    for rel in relationships:
+        factors.append(ContributingFactor(
+            factor=f"Cross-Biomarker Dynamic: {rel.name}",
+            explanation=rel.relationship_observation
+        ))
+
+    # Fallback if everything is within range
+    if not factors:
+        factors.append(ContributingFactor(
+            factor="Equilibrium Status",
+            explanation="All submitted biomarkers fall within the provided reference contexts with no active cross-biomarker interaction flags."
+        ))
+
+    return factors
+
+
+# 6. FASTAPI ROUTE HANDLER
+
+@app.post("/assess", response_model=ComprehensiveAssessmentResponse, tags=["Assessment Engine"])
+def run_contextual_assessment(data: BiomarkerInput):
+    """
+    Runs the full end-to-end pipeline:
+    1. **Model 4**: Contextual Assessment (Individual observations)
+    2. **Model 5**: Relationship Engine (Multi-biomarker rules)
+    3. **Model 6**: Explainability & Contributing Factors
+    """
+    # 1. Model 4
+    individual_assessments = assess_individual_biomarkers(data)
+
+    # Build a lookup status dictionary for Model 5
+    status_map: Dict[str, BiomarkerStatus] = {}
+    input_dict = data.model_dump()
+    for key, ref in REFERENCE_RANGES.items():
+        val = input_dict.get(key)
+        if val is None:
+            status_map[key] = BiomarkerStatus.UNKNOWN
+        elif val < ref["min"]:
+            status_map[key] = BiomarkerStatus.BELOW
+        elif val > ref["max"]:
+            status_map[key] = BiomarkerStatus.ABOVE
+        else:
+            status_map[key] = BiomarkerStatus.WITHIN
+
+    # 2. Model 5
+    detected_relationships = evaluate_relationships(status_map)
+
+    # 3. Model 6
+    explainability_factors = generate_explainability(individual_assessments, detected_relationships)
+
+    return ComprehensiveAssessmentResponse(
+        individual_assessments=individual_assessments,
+        detected_relationships=detected_relationships,
+        explainability=explainability_factors,
+        disclaimer="Informational and educational context only. This output does not provide a diagnosis, medical advice, or clinical risk score."
+    )
